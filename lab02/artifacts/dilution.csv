@@ -1,0 +1,4 @@
+context_len,instruction_len,share_on_instruction,sink_share,uniform_share
+128,23,0.02097,0.50372,0.17969
+512,23,0.00447,0.69399,0.04492
+1024,23,0.00339,0.46856,0.02246
