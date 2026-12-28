@@ -30,7 +30,7 @@ from common import (
     VARIANTS,
     log,
 )
-from data import ensure_data, split_chunks
+from data import ensure_data, find_questions, split_chunks
 from metrics import build_metrics, log_metrics
 from qa import build_rag_messages, get_tokenizer, render_chat
 from retrieval import run_retrieval
@@ -169,13 +169,6 @@ def fast_run(args: argparse.Namespace) -> None:
         if line.strip()
     ]
 
-    data_dir = ensure_data(args.data)
-    questions = sorted(
-        json.loads((data_dir / "questions.json").read_text(encoding="utf-8")),
-        key=lambda q: q["id"],
-    )
-    questions_by_id = {q["id"]: q for q in questions}
-
     metrics_path = ARTIFACTS / "metrics.json"
     previous: dict = {}
     if metrics_path.exists():
@@ -184,6 +177,18 @@ def fast_run(args: argparse.Namespace) -> None:
         except (json.JSONDecodeError, OSError):
             previous = {}
     previous_variants = previous.get("variants", {}) if isinstance(previous, dict) else {}
+
+    # В CI папка data не закоммичена, а сеть может отдавать 503, поэтому
+    # вопросы ищем локально: --data/LAB_DATA, lab06/data или тесты курса.
+    found_questions = find_questions(args.data)
+    if found_questions is not None:
+        questions = sorted(found_questions, key=lambda q: q["id"])
+        questions_by_id = {q["id"]: q for q in questions}
+        n_questions = len(questions)
+    else:
+        questions_by_id = None
+        n_questions = int(previous.get("n_questions", 40)) if isinstance(previous, dict) else 40
+        log("[fast] questions.json не найден: доли качества берутся из прежнего metrics.json")
 
     variant_extra: dict[str, dict] = {}
     for variant in VARIANTS:
@@ -204,9 +209,10 @@ def fast_run(args: argparse.Namespace) -> None:
         questions_by_id,
         variant_extra,
         server=previous.get("server", "") if isinstance(previous, dict) else "",
-        n_questions=len(questions),
+        n_questions=n_questions,
         k=previous.get("k", K) if isinstance(previous, dict) else K,
         ctx_size=previous.get("ctx_size", CTX_SIZE) if isinstance(previous, dict) else CTX_SIZE,
+        previous_variants=previous_variants if isinstance(previous_variants, dict) else None,
     )
     metrics_path.write_text(json.dumps(metrics, ensure_ascii=False, indent=1), encoding="utf-8")
     log("[fast] Показатели пересчитаны по журналу:")

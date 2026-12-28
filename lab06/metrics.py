@@ -12,14 +12,33 @@ def percentile(values: list[float], share: float) -> float:
     return ordered[math.ceil(share * len(ordered)) - 1]
 
 
-def compute_variant_metrics(rows: list[dict], questions_by_id: dict) -> dict:
+def compute_variant_metrics(
+    rows: list[dict],
+    questions_by_id: dict | None = None,
+    previous: dict | None = None,
+) -> dict:
     n = len(rows)
     total_times = [row["total_sec"] for row in rows]
-    outcomes = [outcome(questions_by_id[int(row["id"])], row["answer"]) for row in rows]
-    answerable = sum(1 for row in rows if questions_by_id[int(row["id"])]["answerable"])
-    unanswerable = n - answerable
     output_tokens = sum(row["output_tokens"] for row in rows)
     generation_time = sum(row["total_sec"] - row["ttft_sec"] for row in rows)
+    if questions_by_id is not None:
+        outcomes = [outcome(questions_by_id[int(row["id"])], row["answer"]) for row in rows]
+        answerable = sum(1 for row in rows if questions_by_id[int(row["id"])]["answerable"])
+        unanswerable = n - answerable
+        shares = {
+            "correct": round(outcomes.count("correct") / answerable, 4) if answerable else 0.0,
+            "fabricated": round(outcomes.count("fabricated") / n, 4),
+            "refusal_correct": round(outcomes.count("refusal_correct") / unanswerable, 4) if unanswerable else 0.0,
+            "refusal_wrong": round(outcomes.count("refusal_wrong") / answerable, 4) if answerable else 0.0,
+        }
+    else:
+        # Без эталонов (например, в CI без папки data) доли качества берутся из
+        # предыдущего metrics.json; остальные показатели пересчитываются по журналу.
+        previous = previous or {}
+        shares = {
+            key: round(float(previous.get(key, 0.0)), 4)
+            for key in ("correct", "fabricated", "refusal_correct", "refusal_wrong")
+        }
     return {
         "n_requests": n,
         "ttft_mean": round(sum(row["ttft_sec"] for row in rows) / n, 4),
@@ -29,17 +48,14 @@ def compute_variant_metrics(rows: list[dict], questions_by_id: dict) -> dict:
         "prompt_tokens_mean": round(sum(row["prompt_tokens"] for row in rows) / n, 1),
         "output_tokens_total": output_tokens,
         "refusal_rate": round(sum(1 for row in rows if is_refusal(row["answer"])) / n, 4),
-        "correct": round(outcomes.count("correct") / answerable, 4) if answerable else 0.0,
-        "fabricated": round(outcomes.count("fabricated") / n, 4),
-        "refusal_correct": round(outcomes.count("refusal_correct") / unanswerable, 4) if unanswerable else 0.0,
-        "refusal_wrong": round(outcomes.count("refusal_wrong") / answerable, 4) if answerable else 0.0,
+        **shares,
         "invalid": sum(1 for row in rows if row["answer"] is None),
     }
 
 
 def build_metrics(
     journal_rows: list[dict],
-    questions_by_id: dict,
+    questions_by_id: dict | None,
     variant_extra: dict[str, dict],
     *,
     server: str,
@@ -48,6 +64,7 @@ def build_metrics(
     ctx_size: int,
     model: str = MODEL_NAME,
     encoder: str = ENCODER_NAME,
+    previous_variants: dict | None = None,
 ) -> dict:
     variants_metrics: dict[str, dict] = {}
     for variant, extra in variant_extra.items():
@@ -55,8 +72,9 @@ def build_metrics(
             row for row in journal_rows
             if row.get("variant") == variant and not row.get("warmup")
         ]
+        prev_variant = (previous_variants or {}).get(variant, {})
         stats = dict(extra)
-        stats.update(compute_variant_metrics(working_rows, questions_by_id))
+        stats.update(compute_variant_metrics(working_rows, questions_by_id, prev_variant))
         variants_metrics[variant] = stats
     return {
         "model": model,
